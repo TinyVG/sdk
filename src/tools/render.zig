@@ -2,7 +2,7 @@ const std = @import("std");
 const tvg = @import("tvg");
 const args = @import("args");
 
-fn printUsage(stream: anytype) !void {
+fn printUsage(stream: *std.Io.Writer) !void {
     try stream.writeAll(
         \\tvg-render [-o <file.tga>] [-g <geometry>] [-a] [-s <scale>] <input>
         \\
@@ -46,18 +46,22 @@ const CliOptions = struct {
     };
 };
 
-pub fn main() !u8 {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
+pub fn main(init: std.process.Init) !u8 {
+    const io = init.io;
+    const allocator = init.arena.allocator();
 
-    const allocator = arena.allocator();
-
-    const cli = args.parseForCurrentProcess(CliOptions, allocator, .print) catch return 1;
+    const cli = args.parseForCurrentProcess(CliOptions, init, .print) catch return 1;
     defer cli.deinit();
 
-    // const stdin = std.io.getStdIn().reader();
-    const stdout = std.io.getStdOut().writer();
-    const stderr = std.io.getStdErr().writer();
+    var stdout_buffer: [1024]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &stdout_buffer);
+    const stdout = &stdout_writer.interface;
+    defer stdout.flush() catch {};
+
+    var stderr_buffer: [1024]u8 = undefined;
+    var stderr_writer = std.Io.File.stderr().writerStreaming(io, &stderr_buffer);
+    const stderr = &stderr_writer.interface;
+    defer stderr.flush() catch {};
 
     if (cli.options.help) {
         try printUsage(stdout);
@@ -93,12 +97,12 @@ pub fn main() !u8 {
         return 1;
     }
 
-    var source_file: std.fs.File = if (read_stdin)
-        std.io.getStdIn()
+    const source_file = if (read_stdin)
+        std.Io.File.stdin()
     else
-        try std.fs.cwd().openFile(cli.positionals[0], .{});
+        try std.Io.Dir.cwd().openFile(io, cli.positionals[0], .{});
     defer if (!read_stdin)
-        source_file.close();
+        source_file.close(io);
 
     var super_scale: u32 = 1;
 
@@ -114,7 +118,8 @@ pub fn main() !u8 {
     }
 
     // TODO: Render here
-    var buffered_reader = std.io.bufferedReader(source_file.reader());
+    var source_buffer: [4096]u8 = undefined;
+    var source_reader = source_file.readerStreaming(io, &source_buffer);
 
     var image = try tvg.rendering.renderStream(
         allocator,
@@ -129,8 +134,8 @@ pub fn main() !u8 {
             tvg.rendering.SizeHint{ .bounded = .{ .width = b.width, .height = b.height } }
         else
             .inherit,
-        @enumFromInt(super_scale),
-        buffered_reader.reader(),
+        @fromBackingInt(@intCast(super_scale)),
+        &source_reader.interface,
     );
     defer image.deinit(allocator);
 
@@ -142,30 +147,28 @@ pub fn main() !u8 {
         const width = std.math.cast(u16, image.width) orelse return 1;
         const height = std.math.cast(u16, image.height) orelse return 1;
 
-        var dest_file: std.fs.File = if (write_stdout)
-            std.io.getStdIn()
+        const dest_file = if (write_stdout)
+            std.Io.File.stdout()
         else blk: {
             const out_name = cli.options.output orelse try std.mem.concat(allocator, u8, &[_][]const u8{
                 cli.positionals[0][0..(cli.positionals[0].len - std.fs.path.extension(cli.positionals[0]).len)],
                 ".tga",
             });
 
-            break :blk try std.fs.cwd().createFile(out_name, .{});
+            break :blk try std.Io.Dir.cwd().createFile(io, out_name, .{});
         };
-        defer if (!read_stdin)
-            dest_file.close();
+        defer if (!write_stdout)
+            dest_file.close(io);
 
-        const writer = dest_file.writer();
-        try dumpTga(writer, width, height, image.pixels);
+        var dest_buffer: [4096]u8 = undefined;
+        var dest_writer = dest_file.writerStreaming(io, &dest_buffer);
+        try dumpTga(&dest_writer.interface, width, height, image.pixels);
     }
 
     return 0;
 }
 
-fn dumpTga(src_writer: anytype, width: u16, height: u16, pixels: []const tvg.rendering.Color8) !void {
-    var buffered_writer = std.io.bufferedWriter(src_writer);
-    var writer = buffered_writer.writer();
-
+fn dumpTga(writer: *std.Io.Writer, width: u16, height: u16, pixels: []const tvg.rendering.Color8) !void {
     std.debug.assert(pixels.len == @as(u32, width) * height);
 
     const image_id = "Hello, TGA!";
@@ -189,7 +192,7 @@ fn dumpTga(src_writer: anytype, width: u16, height: u16, pixels: []const tvg.ren
     try writer.writeAll(""); // color map data \o/
     try writer.writeAll(std.mem.sliceAsBytes(pixels));
 
-    try buffered_writer.flush();
+    try writer.flush();
 }
 
 const Geometry = struct {

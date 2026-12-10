@@ -7,19 +7,19 @@ const tvg = @import("tinyvg.zig");
 /// - `allocator` will be used for temporary allocations in the TVG parser.
 /// - `tvg_buffer` provides a binary TinyVG file
 /// - `writer` will receive the UTF-8 encoded SVG text.
-pub fn renderBinary(allocator: std.mem.Allocator, tvg_buffer: []const u8, writer: anytype) !void {
-    var stream = std.io.fixedBufferStream(tvg_buffer);
+pub fn renderBinary(allocator: std.mem.Allocator, tvg_buffer: []const u8, writer: *std.Io.Writer) !void {
+    var stream: std.Io.Reader = .fixed(tvg_buffer);
 
-    var parser = try tvg.parse(allocator, stream.reader());
+    var parser = try tvg.parse(allocator, &stream);
     defer parser.deinit();
 
     return try renderStream(&parser, writer);
 }
 
 /// Renders a TinyVG command stream into the TinyVG text representation.
-/// - `parser` is a pointer to a `tvg.parsing.Parser(Reader)`
+/// - `parser` is the parser for the TinyVG graphic
 /// - `writer` will receive the UTF-8 encoded TinyVG text.
-pub fn renderStream(parser: anytype, writer: anytype) !void {
+pub fn renderStream(parser: *tvg.parsing.Parser, writer: *std.Io.Writer) !void {
     try writer.print("(tvg {d}\n", .{parser.header.version});
     try writer.print("  ({d} {d} {s} {s} {s})\n", .{
         parser.header.width,
@@ -114,7 +114,7 @@ pub fn renderStream(parser: anytype, writer: anytype) !void {
     try writer.writeAll(")\n");
 }
 
-fn renderRectangles(line_prefix: []const u8, writer: anytype, rects: []const tvg.Rectangle) !void {
+fn renderRectangles(line_prefix: []const u8, writer: *std.Io.Writer, rects: []const tvg.Rectangle) !void {
     try writer.print("{s}(", .{line_prefix});
     for (rects) |r| {
         try writer.print("{s}  ({d} {d} {d} {d})", .{
@@ -124,7 +124,7 @@ fn renderRectangles(line_prefix: []const u8, writer: anytype, rects: []const tvg
     try writer.print("{s})", .{line_prefix});
 }
 
-fn renderLines(line_prefix: []const u8, writer: anytype, lines: []const tvg.Line) !void {
+fn renderLines(line_prefix: []const u8, writer: *std.Io.Writer, lines: []const tvg.Line) !void {
     try writer.print("{s}(", .{line_prefix});
     for (lines) |l| {
         try writer.print("{s}  (({d} {d}) ({d} {d}))", .{
@@ -134,7 +134,7 @@ fn renderLines(line_prefix: []const u8, writer: anytype, lines: []const tvg.Line
     try writer.print("{s})", .{line_prefix});
 }
 
-fn renderPoints(line_prefix: []const u8, writer: anytype, point: []const tvg.Point) !void {
+fn renderPoints(line_prefix: []const u8, writer: *std.Io.Writer, point: []const tvg.Point) !void {
     try writer.print("{s}(", .{line_prefix});
     for (point) |p| {
         try writer.print("{s}  ({d} {d})", .{
@@ -144,7 +144,7 @@ fn renderPoints(line_prefix: []const u8, writer: anytype, point: []const tvg.Poi
     try writer.print("{s})", .{line_prefix});
 }
 
-fn renderPath(line_prefix: []const u8, writer: anytype, path: tvg.Path) !void {
+fn renderPath(line_prefix: []const u8, writer: *std.Io.Writer, path: tvg.Path) !void {
     try writer.print("{s}(", .{line_prefix});
     for (path.segments) |segment| {
         try writer.print("{s}  ({d} {d}){s}  (", .{ line_prefix, segment.start.x, segment.start.y, line_prefix });
@@ -157,13 +157,11 @@ fn renderPath(line_prefix: []const u8, writer: anytype, path: tvg.Path) !void {
     try writer.print("{s})", .{line_prefix});
 }
 
-fn renderPathNode(writer: anytype, node: tvg.Path.Node) !void {
+fn renderPathNode(writer: *std.Io.Writer, node: tvg.Path.Node) !void {
     const LineWidth = struct {
         lw: ?f32,
 
-        pub fn format(self: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writ: anytype) !void {
-            _ = fmt;
-            _ = options;
+        pub fn format(self: @This(), writ: *std.Io.Writer) std.Io.Writer.Error!void {
             if (self.lw) |lw| {
                 try writ.print("{d}", .{lw});
             } else {
@@ -177,10 +175,10 @@ fn renderPathNode(writer: anytype, node: tvg.Path.Node) !void {
     };
     const initLW = LineWidth.init;
     switch (node) {
-        .line => |line| try writer.print("(line {} {d} {d})", .{ initLW(line.line_width), line.data.x, line.data.y }),
-        .horiz => |horiz| try writer.print("(horiz {} {d})", .{ initLW(horiz.line_width), horiz.data }),
-        .vert => |vert| try writer.print("(vert {} {d})", .{ initLW(vert.line_width), vert.data }),
-        .bezier => |bezier| try writer.print("(bezier {} ({d} {d}) ({d} {d}) ({d} {d}))", .{
+        .line => |line| try writer.print("(line {f} {d} {d})", .{ initLW(line.line_width), line.data.x, line.data.y }),
+        .horiz => |horiz| try writer.print("(horiz {f} {d})", .{ initLW(horiz.line_width), horiz.data }),
+        .vert => |vert| try writer.print("(vert {f} {d})", .{ initLW(vert.line_width), vert.data }),
+        .bezier => |bezier| try writer.print("(bezier {f} ({d} {d}) ({d} {d}) ({d} {d}))", .{
             initLW(bezier.line_width),
             bezier.data.c0.x,
             bezier.data.c0.y,
@@ -189,14 +187,14 @@ fn renderPathNode(writer: anytype, node: tvg.Path.Node) !void {
             bezier.data.p1.x,
             bezier.data.p1.y,
         }),
-        .quadratic_bezier => |bezier| try writer.print("(quadratic_bezier {} ({d} {d}) ({d} {d}))", .{
+        .quadratic_bezier => |bezier| try writer.print("(quadratic_bezier {f} ({d} {d}) ({d} {d}))", .{
             initLW(bezier.line_width),
             bezier.data.c.x,
             bezier.data.c.y,
             bezier.data.p1.x,
             bezier.data.p1.y,
         }),
-        .arc_circle => |arc_circle| try writer.print("(arc_circle {} {d} {} {} ({d} {d}))", .{
+        .arc_circle => |arc_circle| try writer.print("(arc_circle {f} {d} {} {} ({d} {d}))", .{
             initLW(arc_circle.line_width),
             arc_circle.data.radius,
             arc_circle.data.large_arc,
@@ -204,7 +202,7 @@ fn renderPathNode(writer: anytype, node: tvg.Path.Node) !void {
             arc_circle.data.target.x,
             arc_circle.data.target.y,
         }),
-        .arc_ellipse => |arc_ellipse| try writer.print("(arc_ellipse {} {d} {d} {d} {} {} ({d} {d}))", .{
+        .arc_ellipse => |arc_ellipse| try writer.print("(arc_ellipse {f} {d} {d} {d} {} {} ({d} {d}))", .{
             initLW(arc_ellipse.line_width),
             arc_ellipse.data.radius_x,
             arc_ellipse.data.radius_y,
@@ -214,12 +212,12 @@ fn renderPathNode(writer: anytype, node: tvg.Path.Node) !void {
             arc_ellipse.data.target.x,
             arc_ellipse.data.target.y,
         }),
-        .close => |close| try writer.print("(close {})", .{initLW(close.line_width)}),
+        .close => |close| try writer.print("(close {f})", .{initLW(close.line_width)}),
         // else => unreachable,
     }
 }
 
-fn renderStyle(line_prefix: []const u8, writer: anytype, style: tvg.Style) !void {
+fn renderStyle(line_prefix: []const u8, writer: *std.Io.Writer, style: tvg.Style) !void {
     switch (style) {
         .flat => |color| try writer.print("{s}(flat {d})", .{ line_prefix, color }),
         .linear, .radial => |grad| {
@@ -241,9 +239,9 @@ fn renderStyle(line_prefix: []const u8, writer: anytype, style: tvg.Style) !void
 /// - `allocator` is used for temporary allocations inside the parser.
 /// - `source` contains the textual TinyVG file.
 /// - `writer` receives the binary file in small portions.
-pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) !void {
+pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer) !void {
     var builder = tvg.builder.create(writer);
-    const Builder = @TypeOf(builder);
+    const Builder = tvg.builder.Builder;
 
     const Parser = struct {
         const Parser = @This();
@@ -268,9 +266,7 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
             end,
             atom: []const u8,
 
-            pub fn format(self: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writ: anytype) !void {
-                _ = fmt;
-                _ = options;
+            pub fn format(self: @This(), writ: *std.Io.Writer) std.Io.Writer.Error!void {
                 switch (self) {
                     .begin => try writ.writeAll("'('"),
                     .end => try writ.writeAll("')'"),
@@ -333,7 +329,7 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
         }
 
         fn unexpectedToken(tok: Token) error{SyntaxError} {
-            std.log.err("unexpected token: {}", .{tok});
+            std.log.err("unexpected token: {f}", .{tok});
             return error.SyntaxError;
         }
 
@@ -399,8 +395,8 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
         fn parseColorTable(self: *Parser) ![]tvg.Color {
             try self.expectBegin();
 
-            var colors = std.ArrayList(tvg.Color).init(self.allocator);
-            defer colors.deinit();
+            var colors: std.ArrayList(tvg.Color) = .empty;
+            defer colors.deinit(self.allocator);
 
             while (true) {
                 const item = try self.expectAny();
@@ -423,10 +419,10 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
                     break :blk a;
                 } else @as(f32, 1.0);
 
-                try colors.append(tvg.Color{ .r = r, .g = g, .b = b, .a = a });
+                try colors.append(self.allocator, tvg.Color{ .r = r, .g = g, .b = b, .a = a });
             }
 
-            return colors.toOwnedSlice();
+            return colors.toOwnedSlice(self.allocator);
         }
 
         fn parsePoint(self: *Parser) !tvg.Point {
@@ -470,9 +466,9 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
             return style;
         }
 
-        fn readRectangles(self: *Parser) !std.ArrayList(tvg.Rectangle) {
-            var items = std.ArrayList(tvg.Rectangle).init(self.allocator);
-            errdefer items.deinit();
+        fn readRectangles(self: *Parser) ![]tvg.Rectangle {
+            var items: std.ArrayList(tvg.Rectangle) = .empty;
+            errdefer items.deinit(self.allocator);
 
             try self.expectBegin();
 
@@ -490,15 +486,15 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
 
                 try self.expectEnd();
 
-                try items.append(tvg.rectangle(x, y, width, height));
+                try items.append(self.allocator, tvg.rectangle(x, y, width, height));
             }
 
-            return items;
+            return items.toOwnedSlice(self.allocator);
         }
 
-        fn readLines(self: *Parser) !std.ArrayList(tvg.Line) {
-            var items = std.ArrayList(tvg.Line).init(self.allocator);
-            errdefer items.deinit();
+        fn readLines(self: *Parser) ![]tvg.Line {
+            var items: std.ArrayList(tvg.Line) = .empty;
+            errdefer items.deinit(self.allocator);
 
             try self.expectBegin();
 
@@ -514,15 +510,15 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
 
                 try self.expectEnd();
 
-                try items.append(tvg.line(p0, p1));
+                try items.append(self.allocator, tvg.line(p0, p1));
             }
 
-            return items;
+            return items.toOwnedSlice(self.allocator);
         }
 
-        fn readPoints(self: *Parser) !std.ArrayList(tvg.Point) {
-            var items = std.ArrayList(tvg.Point).init(self.allocator);
-            errdefer items.deinit();
+        fn readPoints(self: *Parser) ![]tvg.Point {
+            var items: std.ArrayList(tvg.Point) = .empty;
+            errdefer items.deinit(self.allocator);
 
             try self.expectBegin();
 
@@ -538,10 +534,10 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
 
                 try self.expectEnd();
 
-                try items.append(tvg.point(x, y));
+                try items.append(self.allocator, tvg.point(x, y));
             }
 
-            return items;
+            return items.toOwnedSlice(self.allocator);
         }
 
         const Path = struct {
@@ -558,7 +554,7 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
             var arena = std.heap.ArenaAllocator.init(self.allocator);
             errdefer arena.deinit();
 
-            var segments = std.ArrayList(tvg.Path.Segment).init(arena.allocator());
+            var segments: std.ArrayList(tvg.Path.Segment) = .empty;
 
             try self.expectBegin();
 
@@ -568,7 +564,7 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
                     .end => break,
                     .atom => return error.SyntaxError,
                     .begin => {
-                        const segment = try segments.addOne();
+                        const segment = try segments.addOne(arena.allocator());
 
                         const x = try self.parseNumber();
                         const y = try self.parseNumber();
@@ -578,7 +574,7 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
 
                         try self.expectBegin();
 
-                        var elements = std.ArrayList(tvg.Path.Node).init(arena.allocator());
+                        var elements: std.ArrayList(tvg.Path.Node) = .empty;
 
                         while (true) {
                             const cmd_start = try self.expectAny();
@@ -625,18 +621,18 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
                                         .close => tvg.Path.Node{ .close = .{ .line_width = try self.parseOptionalNumber(), .data = {} } },
                                     };
                                     try self.expectEnd();
-                                    try elements.append(node);
+                                    try elements.append(arena.allocator(), node);
                                 },
                             }
                         }
-                        segment.commands = try elements.toOwnedSlice();
+                        segment.commands = try elements.toOwnedSlice(arena.allocator());
                     },
                 }
             }
 
             return Path{
                 .arena = arena,
-                .segments = try segments.toOwnedSlice(),
+                .segments = try segments.toOwnedSlice(arena.allocator()),
             };
         }
 
@@ -670,18 +666,18 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
                             .fill_polygon => {
                                 const style = try self.parseStyle();
 
-                                var points = try self.readPoints();
-                                defer points.deinit();
+                                const points = try self.readPoints();
+                                defer self.allocator.free(points);
 
-                                try self.builder.writeFillPolygon(style, points.items);
+                                try self.builder.writeFillPolygon(style, points);
                             },
 
                             .fill_rectangles => {
                                 const style = try self.parseStyle();
-                                var rects = try self.readRectangles();
-                                defer rects.deinit();
+                                const rects = try self.readRectangles();
+                                defer self.allocator.free(rects);
 
-                                try self.builder.writeFillRectangles(style, rects.items);
+                                try self.builder.writeFillRectangles(style, rects);
                             },
 
                             .fill_path => {
@@ -697,36 +693,37 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
                                 const style = try self.parseStyle();
                                 const line_width = try self.parseNumber();
 
-                                var lines = try self.readLines();
-                                defer lines.deinit();
+                                const lines = try self.readLines();
+                                defer self.allocator.free(lines);
 
-                                try self.builder.writeDrawLines(style, line_width, lines.items);
+                                try self.builder.writeDrawLines(style, line_width, lines);
                             },
 
                             .draw_line_loop => {
                                 const style = try self.parseStyle();
                                 const line_width = try self.parseNumber();
 
-                                var points = try self.readPoints();
-                                defer points.deinit();
+                                const points = try self.readPoints();
+                                defer self.allocator.free(points);
 
-                                try self.builder.writeDrawLineLoop(style, line_width, points.items);
+                                try self.builder.writeDrawLineLoop(style, line_width, points);
                             },
 
                             .draw_line_strip => {
                                 const style = try self.parseStyle();
                                 const line_width = try self.parseNumber();
 
-                                var points = try self.readPoints();
-                                defer points.deinit();
+                                const points = try self.readPoints();
+                                defer self.allocator.free(points);
 
-                                try self.builder.writeDrawLineStrip(style, line_width, points.items);
+                                try self.builder.writeDrawLineStrip(style, line_width, points);
                             },
                             .draw_line_path => {
                                 const style = try self.parseStyle();
                                 const line_width = try self.parseNumber();
 
-                                const path = try self.readPath();
+                                var path = try self.readPath();
+                                defer path.deinit();
 
                                 try self.builder.writeDrawPath(style, line_width, path.segments);
                             },
@@ -736,10 +733,10 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
                                 const line_style = try self.parseStyle();
                                 const line_width = try self.parseNumber();
 
-                                var points = try self.readPoints();
-                                defer points.deinit();
+                                const points = try self.readPoints();
+                                defer self.allocator.free(points);
 
-                                try self.builder.writeOutlineFillPolygon(fill_style, line_style, line_width, points.items);
+                                try self.builder.writeOutlineFillPolygon(fill_style, line_style, line_width, points);
                             },
 
                             .outline_fill_rectangles => {
@@ -747,17 +744,18 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8, writer: anytype) 
                                 const line_style = try self.parseStyle();
                                 const line_width = try self.parseNumber();
 
-                                var rects = try self.readRectangles();
-                                defer rects.deinit();
+                                const rects = try self.readRectangles();
+                                defer self.allocator.free(rects);
 
-                                try self.builder.writeOutlineFillRectangles(fill_style, line_style, line_width, rects.items);
+                                try self.builder.writeOutlineFillRectangles(fill_style, line_style, line_width, rects);
                             },
                             .outline_fill_path => {
                                 const fill_style = try self.parseStyle();
                                 const line_style = try self.parseStyle();
                                 const line_width = try self.parseNumber();
 
-                                const path = try self.readPath();
+                                var path = try self.readPath();
+                                defer path.deinit();
 
                                 try self.builder.writeOutlineFillPath(fill_style, line_style, line_width, path.segments);
                             },
