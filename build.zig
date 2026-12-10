@@ -1,13 +1,18 @@
 const std = @import("std");
 
 fn initNativeLibrary(lib: *std.Build.Step.Compile, tvg: *std.Build.Module) void {
+    const b = lib.step.owner;
     lib.root_module.addImport("tvg", tvg);
-    lib.addIncludePath(lib.step.owner.path("src/binding/include"));
+    lib.root_module.addImport("c", b.addTranslateC(.{
+        .root_source_file = b.path("src/binding/include/tinyvg.h"),
+        .target = lib.root_module.resolved_target.?,
+        .optimize = lib.root_module.optimize.?,
+    }).createModule());
     lib.bundle_compiler_rt = true;
 }
 
 pub fn build(b: *std.Build) !void {
-    const ptk_dep = b.dependency("ptk", .{});
+    const ptk_dep = b.dependency("parser_toolkit", .{});
     const ptk = ptk_dep.module("parser-toolkit");
 
     // TinyVG package
@@ -28,27 +33,28 @@ pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const static_native_lib = b.addStaticLibrary(.{
+    const static_native_lib = b.addLibrary(.{
+        .linkage = .static,
         .name = "tinyvg",
-        .root_source_file = b.path("src/binding/binding.zig"),
-        .target = target,
-        .optimize = optimize,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/binding/binding.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
     });
     initNativeLibrary(static_native_lib, tvg);
     if (install_lib) {
         b.installArtifact(static_native_lib);
     }
 
-    const dynamic_lib_name = if (target.result.os.tag == .windows)
-        "tinyvg.dll"
-    else
-        "tinyvg";
-
-    const dynamic_native_lib = b.addSharedLibrary(.{
-        .name = dynamic_lib_name,
-        .root_source_file = b.path("src/binding/binding.zig"),
-        .target = target,
-        .optimize = optimize,
+    const dynamic_native_lib = b.addLibrary(.{
+        .linkage = .dynamic,
+        .name = "tinyvg",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/binding/binding.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
     });
     initNativeLibrary(dynamic_native_lib, tvg);
     if (install_lib) {
@@ -62,9 +68,11 @@ pub fn build(b: *std.Build) !void {
 
     const render = b.addExecutable(.{
         .name = "tvg-render",
-        .root_source_file = b.path("src/tools/render.zig"),
-        .target = target,
-        .optimize = optimize,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/tools/render.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
     });
     render.root_module.addImport("tvg", tvg);
     render.root_module.addImport("args", args);
@@ -74,9 +82,11 @@ pub fn build(b: *std.Build) !void {
 
     const text = b.addExecutable(.{
         .name = "tvg-text",
-        .root_source_file = b.path("src/tools/text.zig"),
-        .target = target,
-        .optimize = optimize,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/tools/text.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
     });
     text.root_module.addImport("tvg", tvg);
     text.root_module.addImport("args", args);
@@ -87,16 +97,18 @@ pub fn build(b: *std.Build) !void {
 
     const ground_truth_generator = b.addExecutable(.{
         .name = "ground-truth-generator",
-        .root_source_file = b.path("src/lib/ground-truth.zig"),
-        .target = target,
-        .optimize = optimize,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/lib/ground-truth.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
     });
     for (tvg.import_table.keys(), tvg.import_table.values()) |name, mod| {
         ground_truth_generator.root_module.addImport(name, mod);
     }
 
     const generate_ground_truth = b.addRunArtifact(ground_truth_generator);
-    generate_ground_truth.cwd = .{ .cwd_relative = b.cache_root.path.? };
+    generate_ground_truth.setCwd(.cache_root);
 
     const gen_gt_step = b.step("generate", "Regenerates the ground truth data.");
 
@@ -111,14 +123,14 @@ pub fn build(b: *std.Build) !void {
         tvg_conversion.addArg("2");
         tvg_conversion.addArg("--output");
         tvg_conversion.addArg(file[0 .. file.len - 3] ++ "tga");
-        tvg_conversion.cwd = .{ .cwd_relative = b.cache_root.path.? };
+        tvg_conversion.setCwd(.cache_root);
         tvg_conversion.step.dependOn(&generate_ground_truth.step);
 
         const tvgt_conversion = b.addRunArtifact(text);
         tvgt_conversion.addArg(file);
         tvgt_conversion.addArg("--output");
         tvgt_conversion.addArg(file[0 .. file.len - 3] ++ "tvgt");
-        tvgt_conversion.cwd = .{ .cwd_relative = b.cache_root.path.? };
+        tvgt_conversion.setCwd(.cache_root);
         tvgt_conversion.step.dependOn(&generate_ground_truth.step);
 
         gen_gt_step.dependOn(&tvgt_conversion.step);
@@ -127,8 +139,11 @@ pub fn build(b: *std.Build) !void {
 
     {
         const tvg_tests = b.addTest(.{
-            .root_source_file = tvg.root_source_file.?,
-            .optimize = optimize,
+            .root_module = b.createModule(.{
+                .root_source_file = tvg.root_source_file.?,
+                .target = target,
+                .optimize = optimize,
+            }),
         });
         for (tvg.import_table.keys(), tvg.import_table.values()) |name, mod| {
             tvg_tests.root_module.addImport(name, mod);
@@ -136,32 +151,36 @@ pub fn build(b: *std.Build) !void {
 
         const static_binding_test = b.addExecutable(.{
             .name = "static-native-binding",
-            .target = target,
-            .optimize = optimize,
+            .root_module = b.createModule(.{
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+            }),
         });
-        static_binding_test.linkLibC();
-        static_binding_test.addIncludePath(b.path("src/binding/include"));
-        static_binding_test.addCSourceFile(.{
+        static_binding_test.root_module.addIncludePath(b.path("src/binding/include"));
+        static_binding_test.root_module.addCSourceFile(.{
             .file = b.path("examples/usage.c"),
             .flags = &[_][]const u8{ "-Wall", "-Wextra", "-pedantic", "-std=c99" },
         });
-        static_binding_test.linkLibrary(static_native_lib);
+        static_binding_test.root_module.linkLibrary(static_native_lib);
 
         const dynamic_binding_test = b.addExecutable(.{
             .name = "dynamic-native-binding",
-            .optimize = optimize,
-            .target = target,
+            .root_module = b.createModule(.{
+                .optimize = optimize,
+                .target = target,
+                .link_libc = true,
+            }),
         });
-        dynamic_binding_test.linkLibC();
-        dynamic_binding_test.addIncludePath(b.path("src/binding/include"));
-        dynamic_binding_test.addCSourceFile(.{ .file = b.path("examples/usage.c"), .flags = &[_][]const u8{ "-Wall", "-Wextra", "-pedantic", "-std=c99" } });
-        dynamic_binding_test.linkLibrary(dynamic_native_lib);
+        dynamic_binding_test.root_module.addIncludePath(b.path("src/binding/include"));
+        dynamic_binding_test.root_module.addCSourceFile(.{ .file = b.path("examples/usage.c"), .flags = &[_][]const u8{ "-Wall", "-Wextra", "-pedantic", "-std=c99" } });
+        dynamic_binding_test.root_module.linkLibrary(dynamic_native_lib);
 
         const static_binding_test_run = b.addRunArtifact(static_binding_test);
-        static_binding_test_run.cwd = .{ .cwd_relative = b.cache_root.path.? };
+        static_binding_test_run.setCwd(.cache_root);
 
         const dynamic_binding_test_run = b.addRunArtifact(dynamic_binding_test);
-        dynamic_binding_test_run.cwd = .{ .cwd_relative = b.cache_root.path.? };
+        dynamic_binding_test_run.setCwd(.cache_root);
 
         const test_step = b.step("test", "Runs all tests");
         test_step.dependOn(&b.addRunArtifact(tvg_tests).step);
@@ -171,18 +190,20 @@ pub fn build(b: *std.Build) !void {
 
     const polyfill = b.addExecutable(.{
         .name = "tinyvg",
-        .root_source_file = b.path("src/polyfill/tinyvg.zig"),
-        .target = b.resolveTargetQuery(.{
-            .cpu_arch = .wasm32,
-            .cpu_model = .baseline,
-            .os_tag = .freestanding,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/polyfill/tinyvg.zig"),
+            .target = b.resolveTargetQuery(.{
+                .cpu_arch = .wasm32,
+                .cpu_model = .baseline,
+                .os_tag = .freestanding,
+            }),
+            .optimize = optimize,
+            .strip = (optimize != .debug),
+            .imports = &.{.{ .name = "tvg", .module = tvg }},
         }),
-        .optimize = optimize,
     });
     polyfill.entry = .disabled;
     polyfill.root_module.export_symbol_names = &.{"convertToSvg"};
-    polyfill.root_module.strip = (optimize != .Debug);
-    polyfill.root_module.addImport("tvg", tvg);
 
     if (install_www) {
         var artifact_install = b.addInstallArtifact(polyfill, .{});

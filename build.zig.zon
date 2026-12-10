@@ -2,14 +2,15 @@
     .name = .tinyvg,
     .fingerprint = 0x9f39022c50bcabd8,
     .version = "0.0.1",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .args = .{
-            .url = "https://github.com/ikskuh/zig-args/archive/9425b94c103a031777fdd272c555ce93a7dea581.zip",
-            .hash = "args-0.0.0-CiLiqv_NAAC97fGpk9hS2K681jkiqPsWP6w3ucb_ctGH",
+            .url = "git+https://github.com/ikskuh/zig-args#ad3c89ecdb2979b8b5d52b43b78e79bf51293235",
+            .hash = "args-0.0.0-CiLiqmHiAABlN6icC9sZHdp8HVplOXDxuUNz2VUY_K2X",
         },
-        .ptk = .{
-            .url = "https://github.com/ikskuh/parser-toolkit/archive/0d5e00d4830bca53d10fee5d562152f1329d5784.zip",
-            .hash = "parser_toolkit-0.1.0-baYGPS1CEwDuQk1W_5QEfKF_BWU5lN4qb8kVZoQ6Id9k",
+        .parser_toolkit = .{
+            .url = "git+https://github.com/ikskuh/parser-toolkit#cc3977376a7bf0eb6f203ae5c00e8cea6f9d6600",
+            .hash = "parser_toolkit-0.1.0-baYGPdpDEwBQQ2__YEalqGB09TAjP7vpoe2DFkwg6mRa",
         },
     },
     .paths = .{
