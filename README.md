@@ -12,9 +12,9 @@ This SDK enables you to work with the [TinyVG](https://tinyvg.tech/) vector grap
 
 ## Building
 
-**Note**: builds with zig 0.14.0, needs dotnet 6 runtime, but builds fine with dotnet 9 sdk!
+**Note**: needs dotnet 6 runtime, but builds fine with dotnet 9 sdk!
 
-The SDK is implemented with [Zig](https://ziglang.org/) 0.11.0 and [dotnet 6](https://dotnet.microsoft.com/en-us/).
+The SDK is implemented with [Zig](https://ziglang.org/) 0.17.1 and [dotnet 6](https://dotnet.microsoft.com/en-us/).
 
 To build the SDK (except `svg2tvgt`), do this:
 
@@ -23,7 +23,7 @@ To build the SDK (except `svg2tvgt`), do this:
 [user@host sdk]$
 ```
 
-This will then produce the folders `zig-cache` (for temporary files) and `zig-out`, which contains the SDK files for your current platform.
+This will then produce the folders `.zig-cache` (for temporary files), `zig-pkg` (for the dependencies) and `zig-out`, which contains the SDK files for your current platform.
 
 To build `svg2tvgt`, go into the folder `src/tools/svg2tvgt` and do this:
 

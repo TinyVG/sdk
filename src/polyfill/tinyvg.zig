@@ -20,12 +20,17 @@ fn convertToSvgSafe(tvg_len: usize) !void {
 
     getSourceTvg(src_buffer.ptr, tvg_len);
 
-    var destination = std.ArrayList(u8).init(allocator);
+    var destination: std.Io.Writer.Allocating = .init(allocator);
     defer destination.deinit();
 
-    try tvg.svg.renderBinary(allocator, src_buffer[0..tvg_len], destination.writer());
+    tvg.svg.renderBinary(allocator, src_buffer[0..tvg_len], &destination.writer) catch |err| return switch (err) {
+        error.WriteFailed => error.OutOfMemory, // Allocating only fails to allocate
+        error.ReadFailed => unreachable, // src_buffer is read from memory
+        else => |e| e,
+    };
 
-    setResultSvg(destination.items.ptr, destination.items.len);
+    const svg = destination.written();
+    setResultSvg(svg.ptr, svg.len);
 }
 
 export fn convertToSvg(tvg_len: usize) u32 {
@@ -41,18 +46,26 @@ export fn convertToSvg(tvg_len: usize) u32 {
     return 0;
 }
 
-const WriteError = error{};
-const LogWriter = std.io.Writer(void, WriteError, writeLog);
-
-fn writeLog(_: void, msg: []const u8) WriteError!usize {
-    platformLogWrite(msg.ptr, msg.len);
-    return msg.len;
+fn drainLog(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+    platformLogWrite(w.buffer.ptr, w.end);
+    w.end = 0;
+    var written: usize = 0;
+    for (data[0 .. data.len - 1]) |bytes| {
+        platformLogWrite(bytes.ptr, bytes.len);
+        written += bytes.len;
+    }
+    const pattern = data[data.len - 1];
+    for (0..splat) |_| {
+        platformLogWrite(pattern.ptr, pattern.len);
+        written += pattern.len;
+    }
+    return written;
 }
 
 /// Overwrite default log handler
 pub fn log(
     comptime message_level: std.log.Level,
-    comptime scope: @Type(.EnumLiteral),
+    comptime scope: @EnumLiteral(),
     comptime format: []const u8,
     args: anytype,
 ) void {
@@ -65,7 +78,10 @@ pub fn log(
         };
         const prefix2 = if (scope == .default) ": " else "(" ++ @tagName(scope) ++ "): ";
 
-        (LogWriter{ .context = {} }).print(level_txt ++ prefix2 ++ format ++ "\n", args) catch return;
+        var buffer: [256]u8 = undefined;
+        var writer: std.Io.Writer = .{ .vtable = &.{ .drain = drainLog }, .buffer = &buffer };
+        writer.print(level_txt ++ prefix2 ++ format ++ "\n", args) catch return;
+        writer.flush() catch return;
 
         platformLogFlush();
     }

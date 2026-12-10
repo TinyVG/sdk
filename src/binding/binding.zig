@@ -1,15 +1,19 @@
 const std = @import("std");
 const tvg = @import("tvg");
 
-const c = @cImport({
-    @cInclude("tinyvg.h");
-});
+// tinyvg.h, translated by build.zig
+const c = @import("c");
 
-fn renderSvg(data: []const u8, stream: CWriter) !void {
+fn renderSvg(data: []const u8, stream: *const c.tinyvg_OutStream) CError!void {
     var temp_mem = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer temp_mem.deinit();
 
-    try tvg.svg.renderBinary(temp_mem.allocator(), data, stream);
+    var writer: CWriter = .init(stream);
+    tvg.svg.renderBinary(temp_mem.allocator(), data, &writer.interface) catch |err| return switch (err) {
+        error.WriteFailed => writer.err.?,
+        error.ReadFailed => unreachable, // data is read from memory
+        else => |e| e,
+    };
 }
 
 fn renderBitmap(data: []const u8, src_anti_alias: c.tinyvg_AntiAlias, width: u32, height: u32, bitmap: *c.tinyvg_Bitmap) !void {
@@ -24,7 +28,7 @@ fn renderBitmap(data: []const u8, src_anti_alias: c.tinyvg_AntiAlias, width: u32
         tvg.rendering.SizeHint{ .width = width }
     else
         tvg.rendering.SizeHint{ .size = .{ .width = width, .height = height } };
-    const anti_alias: tvg.rendering.AntiAliasing = @enumFromInt(src_anti_alias);
+    const anti_alias: tvg.rendering.AntiAliasing = @fromBackingInt(@intCast(src_anti_alias));
 
     var image = try tvg.rendering.renderBuffer(
         temp_mem.allocator(),
@@ -52,7 +56,7 @@ export fn tinyvg_render_svg(
 ) c.tinyvg_Error {
     renderSvg(
         tvg_data_ptr[0..tvg_length],
-        CWriter{ .context = target },
+        target,
     ) catch |err| return errToC(err);
     return c.TINYVG_SUCCESS;
 }
@@ -71,7 +75,10 @@ export fn tinyvg_render_bitmap(
         width,
         height,
         bitmap,
-    ) catch |err| return errToC(err);
+    ) catch |err| return switch (err) {
+        error.ReadFailed => unreachable, // data is read from memory
+        else => |e| errToC(e),
+    };
     return c.TINYVG_SUCCESS;
 }
 
@@ -113,12 +120,36 @@ fn errToC(err: CError) c.tinyvg_Error {
     };
 }
 
-const CWriter = std.io.Writer(*const c.tinyvg_OutStream, CError, writeCStream);
+/// An unbuffered writer to a C `tinyvg_OutStream`.
+const CWriter = struct {
+    stream: *const c.tinyvg_OutStream,
+    /// Why the last write failed, when it did.
+    err: ?CError = null,
+    interface: std.Io.Writer,
 
-fn writeCStream(stream: *const c.tinyvg_OutStream, data: []const u8) CError!usize {
-    var written: usize = 0;
+    fn init(stream: *const c.tinyvg_OutStream) CWriter {
+        return .{
+            .stream = stream,
+            .interface = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} },
+        };
+    }
 
-    try errToZig(stream.write.?(stream.context, data.ptr, data.len, &written));
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *CWriter = @alignCast(@fieldParentPtr("interface", w));
+        for (data[0 .. data.len - 1]) |bytes| {
+            if (bytes.len > 0) return self.write(bytes);
+        }
+        const pattern = data[data.len - 1];
+        if (pattern.len == 0 or splat == 0) return 0;
+        return self.write(pattern);
+    }
 
-    return written;
-}
+    fn write(self: *CWriter, data: []const u8) std.Io.Writer.Error!usize {
+        var written: usize = 0;
+        errToZig(self.stream.write.?(self.stream.context, data.ptr, data.len, &written)) catch |err| {
+            self.err = err;
+            return error.WriteFailed;
+        };
+        return written;
+    }
+};

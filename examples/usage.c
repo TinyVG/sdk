@@ -20,11 +20,15 @@ tinyvg_Error writeToFile(void * ctx, uint8_t const * data, size_t length, size_t
 
 bool saveTga(char const * file_name, tinyvg_Bitmap const * bitmap);
 
-int main() 
+// Writes output.svg and output.tga into the folder given as the first argument, or else the current folder.
+int main(int argc, char ** argv)
 {
   tinyvg_Error err;
+  char const * folder = (argc > 1) ? argv[1] : ".";
+  char path[4096];
 
-  FILE * f = fopen("output.svg", "w");
+  snprintf(path, sizeof path, "%s/output.svg", folder);
+  FILE * f = fopen(path, "w");
   if(f == NULL) {
     return 0;
   }
@@ -52,7 +56,8 @@ int main()
     bitmap.pixels[4 * i + 2] = b;
   }
 
-  bool success = saveTga("output.tga", &bitmap);
+  snprintf(path, sizeof path, "%s/output.tga", folder);
+  bool success = saveTga(path, &bitmap);
 
   tinyvg_free_bitmap(&bitmap);
 

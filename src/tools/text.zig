@@ -2,7 +2,7 @@ const std = @import("std");
 const tvg = @import("tvg");
 const args = @import("args");
 
-fn printUsage(stream: anytype) !void {
+fn printUsage(stream: *std.Io.Writer) !void {
     try stream.writeAll(
         \\tvg-text [-I <fmt>] [-O <fmt>] [-o <output>] <input>
         \\
@@ -56,18 +56,22 @@ fn detectFormat(ext: []const u8) ?Format {
         null;
 }
 
-pub fn main() !u8 {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
+pub fn main(init: std.process.Init) !u8 {
+    const io = init.io;
+    const allocator = init.arena.allocator();
 
-    const allocator = arena.allocator();
-
-    const cli = args.parseForCurrentProcess(CliOptions, allocator, .print) catch return 1;
+    const cli = args.parseForCurrentProcess(CliOptions, init, .print) catch return 1;
     defer cli.deinit();
 
-    // const stdin = std.io.getStdIn().reader();
-    const stdout = std.io.getStdOut().writer();
-    const stderr = std.io.getStdErr().writer();
+    var stdout_buffer: [1024]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &stdout_buffer);
+    const stdout = &stdout_writer.interface;
+    defer stdout.flush() catch {};
+
+    var stderr_buffer: [1024]u8 = undefined;
+    var stderr_writer = std.Io.File.stderr().writerStreaming(io, &stderr_buffer);
+    const stderr = &stderr_writer.interface;
+    defer stderr.flush() catch {};
 
     if (cli.options.help) {
         try printUsage(stdout);
@@ -110,33 +114,25 @@ pub fn main() !u8 {
         return 1;
     };
 
-    var intermediary_tvg = std.ArrayList(u8).init(allocator);
+    var intermediary_tvg: std.Io.Writer.Allocating = .init(allocator);
     defer intermediary_tvg.deinit();
 
-    {
-        var input_stream = try FileOrStream.openRead(std.fs.cwd(), input_file);
-        defer input_stream.close();
+    switch (input_format) {
+        .tvg => {
+            try intermediary_tvg.writer.writeAll(try readInput(io, allocator, input_file, 1 << 24));
+        },
 
-        switch (input_format) {
-            .tvg => {
-                const buffer = try input_stream.file.readToEndAlloc(allocator, 1 << 24);
+        .tvgt => {
+            const text = try readInput(io, allocator, input_file, 1 << 25);
+            defer allocator.free(text);
 
-                intermediary_tvg.deinit();
-                intermediary_tvg = std.ArrayList(u8).fromOwnedSlice(allocator, buffer);
-            },
+            try tvg.text.parse(allocator, text, &intermediary_tvg.writer);
+        },
 
-            .tvgt => {
-                const text = try input_stream.reader().readAllAlloc(allocator, 1 << 25);
-                defer allocator.free(text);
-
-                try tvg.text.parse(allocator, text, intermediary_tvg.writer());
-            },
-
-            .svg => {
-                try stderr.print("This tool cannot convert from SVG files. Use svg2tvg to convert the SVG to TVG textual representation.\n", .{});
-                return 1;
-            },
-        }
+        .svg => {
+            try stderr.print("This tool cannot convert from SVG files. Use svg2tvg to convert the SVG to TVG textual representation.\n", .{});
+            return 1;
+        },
     }
 
     // Conversion process:
@@ -148,73 +144,46 @@ pub fn main() !u8 {
     // std.log.err("output: {s} {s}", .{ output_file, @tagName(output_format) });
 
     {
-
         // Parse file header before creating the output file
-        var stream = std.io.fixedBufferStream(intermediary_tvg.items);
-        var parser = try tvg.parse(allocator, stream.reader());
+        var stream: std.Io.Reader = .fixed(intermediary_tvg.written());
+        var parser = try tvg.parse(allocator, &stream);
         defer parser.deinit();
 
         // Open/create the output file after the TVG header was valid
-        var output_stream = try FileOrStream.openWrite(std.fs.cwd(), output_file);
-        defer output_stream.close();
+        const write_stdout = std.mem.eql(u8, output_file, "-");
+        const output = if (write_stdout)
+            std.Io.File.stdout()
+        else
+            try std.Io.Dir.cwd().createFile(io, output_file, .{});
+        defer if (!write_stdout)
+            output.close(io);
+
+        var output_buffer: [4096]u8 = undefined;
+        var output_writer = output.writerStreaming(io, &output_buffer);
+        const writer = &output_writer.interface;
 
         switch (output_format) {
             .tvg => {
-                try output_stream.writer().writeAll(intermediary_tvg.items);
+                try writer.writeAll(intermediary_tvg.written());
             },
             .tvgt => {
-                try tvg.text.renderStream(&parser, output_stream.writer());
+                try tvg.text.renderStream(&parser, writer);
             },
             .svg => {
-                try tvg.svg.renderStream(allocator, &parser, output_stream.writer());
+                try tvg.svg.renderStream(allocator, &parser, writer);
             },
         }
+        try writer.flush();
     }
     return 0;
 }
 
-const FileOrStream = struct {
-    file: std.fs.File,
-    close_stream: bool,
-
-    fn openRead(dir: std.fs.Dir, path: []const u8) !FileOrStream {
-        if (std.mem.eql(u8, path, "-")) {
-            return FileOrStream{
-                .file = std.io.getStdIn(),
-                .close_stream = false,
-            };
-        }
-        return FileOrStream{
-            .file = try dir.openFile(path, .{}),
-            .close_stream = true,
-        };
+/// Reads all of the file at `path`, or stdin if it's `-`.
+fn readInput(io: std.Io, allocator: std.mem.Allocator, path: []const u8, max_size: usize) ![]u8 {
+    if (std.mem.eql(u8, path, "-")) {
+        var buffer: [4096]u8 = undefined;
+        var reader = std.Io.File.stdin().readerStreaming(io, &buffer);
+        return try reader.interface.allocRemaining(allocator, .limited(max_size));
     }
-
-    fn openWrite(dir: std.fs.Dir, path: []const u8) !FileOrStream {
-        if (std.mem.eql(u8, path, "-")) {
-            return FileOrStream{
-                .file = std.io.getStdOut(),
-                .close_stream = false,
-            };
-        }
-        return FileOrStream{
-            .file = try dir.createFile(path, .{}),
-            .close_stream = true,
-        };
-    }
-
-    fn reader(self: *FileOrStream) std.fs.File.Reader {
-        return self.file.reader();
-    }
-
-    fn writer(self: *FileOrStream) std.fs.File.Writer {
-        return self.file.writer();
-    }
-
-    fn close(self: *FileOrStream) void {
-        if (self.close_stream) {
-            self.file.close();
-        }
-        self.* = undefined;
-    }
-};
+    return try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_size));
+}
