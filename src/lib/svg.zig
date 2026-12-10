@@ -10,10 +10,10 @@ const tvg = @import("tinyvg.zig");
 /// - `allocator` will be used for temporary allocations in both the TVG parser and the SVG renderer.
 /// - `tvg_buffer` provides a binary TinyVG file
 /// - `writer` will receive the UTF-8 encoded SVG text.
-pub fn renderBinary(allocator: std.mem.Allocator, tvg_buffer: []const u8, writer: anytype) !void {
-    var stream = std.io.fixedBufferStream(tvg_buffer);
+pub fn renderBinary(allocator: std.mem.Allocator, tvg_buffer: []const u8, writer: *std.Io.Writer) !void {
+    var stream: std.Io.Reader = .fixed(tvg_buffer);
 
-    var parser = try tvg.parse(allocator, stream.reader());
+    var parser = try tvg.parse(allocator, &stream);
     defer parser.deinit();
 
     return try renderStream(allocator, &parser, writer);
@@ -21,14 +21,14 @@ pub fn renderBinary(allocator: std.mem.Allocator, tvg_buffer: []const u8, writer
 
 /// Renders a TinyVG command stream into a SVG file.
 /// - `allocator` is used for temporary allocations
-/// - `parser` is a pointer to a `tvg.parsing.Parser(Reader)`
+/// - `parser` is the parser for the TinyVG graphic
 /// - `writer` will receive the UTF-8 encoded SVG text.
-pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anytype) !void {
+pub fn renderStream(allocator: std.mem.Allocator, parser: *tvg.parsing.Parser, writer: *std.Io.Writer) !void {
     var cache = SvgStyleCache{
+        .allocator = allocator,
         .color_table = parser.color_table,
-        .list = std.ArrayList(tvg.Style).init(allocator),
     };
-    defer cache.list.deinit();
+    defer cache.list.deinit(allocator);
 
     try writer.print(
         \\<svg xmlns="http://www.w3.org/2000/svg" width="{0d}" height="{1d}" viewBox="0 0 {0d} {1d}">
@@ -42,7 +42,7 @@ pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anyty
             .fill_rectangles => |data| {
                 for (data.rectangles) |rect| {
                     try writer.print(
-                        \\<rect style="{}" x="{d}" y="{d}" width="{d}" height="{d}"/>
+                        \\<rect style="{f}" x="{d}" y="{d}" width="{d}" height="{d}"/>
                     ,
                         .{
                             svgStyle(&cache, data.style, null, null),
@@ -58,7 +58,7 @@ pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anyty
             .outline_fill_rectangles => |data| {
                 for (data.rectangles) |rect| {
                     try writer.print(
-                        \\<rect style="{}" x="{d}" y="{d}" width="{d}" height="{d}"/>
+                        \\<rect style="{f}" x="{d}" y="{d}" width="{d}" height="{d}"/>
                     ,
                         .{
                             svgStyle(&cache, data.fill_style, data.line_style, data.line_width),
@@ -74,7 +74,7 @@ pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anyty
             .draw_lines => |data| {
                 for (data.lines) |line| {
                     try writer.print(
-                        \\<line style="{}" x1="{d}" y1="{d}" x2="{d}" y2="{d}"/>
+                        \\<line style="{f}" x1="{d}" y1="{d}" x2="{d}" y2="{d}"/>
                     ,
                         .{
                             svgStyle(&cache, null, data.style, data.line_width),
@@ -89,7 +89,7 @@ pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anyty
 
             .draw_line_loop => |data| {
                 try writer.print(
-                    \\<polygon style="{}" points="
+                    \\<polygon style="{f}" points="
                 , .{
                     svgStyle(&cache, null, data.style, data.line_width),
                 });
@@ -104,7 +104,7 @@ pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anyty
 
             .draw_line_strip => |data| {
                 try writer.print(
-                    \\<polyline style="{}" points="
+                    \\<polyline style="{f}" points="
                 , .{
                     svgStyle(&cache, null, data.style, data.line_width),
                 });
@@ -119,7 +119,7 @@ pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anyty
 
             .fill_polygon => |data| {
                 try writer.print(
-                    \\<polygon style="{}" points="
+                    \\<polygon style="{f}" points="
                 , .{
                     svgStyle(&cache, data.style, null, null),
                 });
@@ -134,7 +134,7 @@ pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anyty
 
             .outline_fill_polygon => |data| {
                 try writer.print(
-                    \\<polygon style="{}" points="
+                    \\<polygon style="{f}" points="
                 , .{
                     svgStyle(&cache, data.fill_style, data.line_style, data.line_width),
                 });
@@ -151,7 +151,7 @@ pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anyty
                 const style = svgStyle(&cache, null, data.style, data.line_width);
                 const path = SvgPath{ .path = data.path };
                 try writer.print(
-                    \\<path style="{}" d="{}"/>
+                    \\<path style="{f}" d="{f}"/>
                 , .{ style, path });
             },
 
@@ -159,7 +159,7 @@ pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anyty
                 const style = svgStyle(&cache, data.style, null, null);
                 const path = SvgPath{ .path = data.path };
                 try writer.print(
-                    \\<path style="{}" d="{}"/>
+                    \\<path style="{f}" d="{f}"/>
                 , .{ style, path });
             },
 
@@ -168,7 +168,7 @@ pub fn renderStream(allocator: std.mem.Allocator, parser: anytype, writer: anyty
                 const path = SvgPath{ .path = data.path };
 
                 try writer.print(
-                    \\<path style="{}" d="{}"/>
+                    \\<path style="{f}" d="{f}"/>
                 , .{ style, path });
             },
         }
@@ -226,9 +226,7 @@ const SvgStyle = struct {
     line_style: ?tvg.Style,
     line_width: ?f32,
 
-    pub fn format(self: SvgStyle, comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
-        _ = fmt;
-        _ = options;
+    pub fn format(self: SvgStyle, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         if (self.fill_style) |style| {
             switch (style) {
                 .flat => |ind| try self.cache.printColorForStyle(writer, "fill", ind),
@@ -261,10 +259,7 @@ const SvgStyle = struct {
 const SvgPath = struct {
     path: tvg.Path,
 
-    pub fn format(self: SvgPath, comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
-        _ = fmt;
-        _ = options;
-
+    pub fn format(self: SvgPath, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         for (self.path.segments) |segment| {
             try writer.print("M{d},{d}", .{ segment.start.x, segment.start.y });
             for (segment.commands) |cmd| {
@@ -314,15 +309,16 @@ fn svgStyle(
 }
 
 const SvgStyleCache = struct {
+    allocator: std.mem.Allocator,
     color_table: []const tvg.Color,
-    list: std.ArrayList(tvg.Style),
+    list: std.ArrayList(tvg.Style) = .empty,
 
     pub fn insert(self: *SvgStyleCache, style: tvg.Style) usize {
-        self.list.append(style) catch @panic("out of memory");
+        self.list.append(self.allocator, style) catch @panic("out of memory");
         return self.list.items.len - 1;
     }
 
-    fn printColorForStyle(self: SvgStyleCache, writer: anytype, prefix: []const u8, i: usize) !void {
+    fn printColorForStyle(self: SvgStyleCache, writer: *std.Io.Writer, prefix: []const u8, i: usize) !void {
         if (i >= self.color_table.len) {
             try writer.print("{s}: #FFFF00;", .{prefix});
         }
@@ -337,7 +333,7 @@ const SvgStyleCache = struct {
         }
     }
 
-    fn printColor3AndPrefix(self: SvgStyleCache, writer: anytype, prefix: []const u8, i: usize, postfix: []const u8) !void {
+    fn printColor3AndPrefix(self: SvgStyleCache, writer: *std.Io.Writer, prefix: []const u8, i: usize, postfix: []const u8) !void {
         if (i >= self.color_table.len) {
             try writer.print("{s}#FFFF00{s}", .{ prefix, postfix });
         }

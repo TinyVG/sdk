@@ -9,57 +9,42 @@ const tvg = @import("tinyvg.zig");
 //     break :blk stream.getWritten();
 // };
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+
     // try std.fs.cwd().writeFile("examples/app_menu.tvg", &app_menu);
     // try std.fs.cwd().writeFile("examples/workspace.tvg", &workspace);
     // try std.fs.cwd().writeFile("examples/workspace_add.tvg", &workspace_add);
-    {
-        var file = try std.fs.cwd().createFile("shield-8.tvg", .{});
-        defer file.close();
-
-        var writer = tvg.builder.create(file.writer());
-        try writer.writeHeader(24, 24, .@"1/4", .u8888, .reduced);
-
-        try renderShield(&writer);
-    }
-    {
-        var file = try std.fs.cwd().createFile("shield-16.tvg", .{});
-        defer file.close();
-
-        var writer = tvg.builder.create(file.writer());
-        try writer.writeHeader(24, 24, .@"1/32", .u8888, .default);
-
-        try renderShield(&writer);
-    }
-    {
-        var file = try std.fs.cwd().createFile("shield-32.tvg", .{});
-        defer file.close();
-
-        var writer = tvg.builder.create(file.writer());
-        try writer.writeHeader(24, 24, .@"1/2048", .u8888, .enhanced);
-
-        try renderShield(&writer);
-    }
+    try writeFile(io, "shield-8.tvg", writeShield, .{ .@"1/4", .reduced });
+    try writeFile(io, "shield-16.tvg", writeShield, .{ .@"1/32", .default });
+    try writeFile(io, "shield-32.tvg", writeShield, .{ .@"1/2048", .enhanced });
     // try std.fs.cwd().writeFile("examples/arc-variants.tvg", &arc_variants);
     // try std.fs.cwd().writeFile("examples/feature-showcase.tvg", &feature_showcase);
 
-    {
-        var file = try std.fs.cwd().createFile("everything.tvg", .{});
-        defer file.close();
+    try writeFile(io, "everything.tvg", writeEverything, .{.default});
+    try writeFile(io, "everything-32.tvg", writeEverything, .{.enhanced});
+}
 
-        try writeEverything(file.writer(), .default);
-    }
+/// Creates (or truncates) the file at `path` in the current directory and calls `render` with a writer for it, followed by `args`.
+fn writeFile(io: std.Io, path: []const u8, comptime render: anytype, args: anytype) !void {
+    var file = try std.Io.Dir.cwd().createFile(io, path, .{});
+    defer file.close(io);
 
-    {
-        var file = try std.fs.cwd().createFile("everything-32.tvg", .{});
-        defer file.close();
+    var buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &buffer);
+    try @call(.auto, render, .{&file_writer.interface} ++ args);
+    try file_writer.interface.flush();
+}
 
-        try writeEverything(file.writer(), .enhanced);
-    }
+fn writeShield(dest: *std.Io.Writer, scale: tvg.Scale, range: tvg.Range) !void {
+    var writer = tvg.builder.create(dest);
+    try writer.writeHeader(24, 24, scale, .u8888, range);
+
+    try renderShield(&writer);
 }
 
 /// This function renders a new
-pub fn writeEverything(src_writer: anytype, range: tvg.Range) !void {
+pub fn writeEverything(src_writer: *std.Io.Writer, range: tvg.Range) !void {
     var writer = tvg.builder.create(src_writer);
     const Writer = @TypeOf(writer);
 

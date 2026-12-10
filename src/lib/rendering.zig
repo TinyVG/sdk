@@ -20,13 +20,13 @@ pub fn renderBuffer(
     anti_alias: ?AntiAliasing,
     data: []const u8,
 ) !Image {
-    var stream = std.io.fixedBufferStream(data);
+    var stream: std.Io.Reader = .fixed(data);
     return try renderStream(
         temporary_allocator,
         image_allocator,
         size_hint,
         anti_alias,
-        stream.reader(),
+        &stream,
     );
 }
 
@@ -41,7 +41,7 @@ pub fn renderStream(
     image_allocator: std.mem.Allocator,
     size_hint: SizeHint,
     anti_alias: ?AntiAliasing,
-    reader: anytype,
+    reader: *std.Io.Reader,
 ) !Image {
     var parser = try tvg.parse(temporary_allocator, reader);
     defer parser.deinit();
@@ -61,7 +61,7 @@ pub fn renderStream(
     };
 
     const super_scale: u32 = if (anti_alias) |factor|
-        @intFromEnum(factor)
+        @backingInt(factor)
     else
         1;
 
@@ -1164,26 +1164,23 @@ pub fn FixedBufferList(comptime T: type, comptime N: usize) type {
 
         buffer: [N]T = undefined,
         count: usize = 0,
-        large: ?std.ArrayList(T),
+        /// When set, the items are stored in `large` instead of `buffer`.
+        allocator: ?std.mem.Allocator,
+        large: std.ArrayList(T) = .empty,
 
         pub fn init(allocator: ?std.mem.Allocator) Self {
-            return Self{
-                .large = if (allocator) |allo|
-                    std.ArrayList(T).init(allo)
-                else
-                    null,
-            };
+            return Self{ .allocator = allocator };
         }
 
         pub fn deinit(self: *Self) void {
-            if (self.large) |*large| {
-                large.deinit();
+            if (self.allocator) |allocator| {
+                self.large.deinit(allocator);
             }
         }
 
         pub fn append(self: *Self, value: T) !void {
-            if (self.large) |*large| {
-                try large.append(value);
+            if (self.allocator) |allocator| {
+                try self.large.append(allocator, value);
                 return;
             }
             if (self.count == N)
@@ -1193,8 +1190,8 @@ pub fn FixedBufferList(comptime T: type, comptime N: usize) type {
         }
 
         pub fn popBack(self: *Self) ?T {
-            if (self.large) |*large| {
-                return large.pop();
+            if (self.allocator != null) {
+                return self.large.pop();
             }
 
             if (self.count == 0)
@@ -1204,23 +1201,23 @@ pub fn FixedBufferList(comptime T: type, comptime N: usize) type {
         }
 
         pub fn itemsMut(self: *Self) []T {
-            if (self.large) |*large| {
-                return large.items;
+            if (self.allocator != null) {
+                return self.large.items;
             }
             return self.buffer[0..self.count];
         }
 
         pub fn items(self: *const Self) []const T {
-            if (self.large) |*large| {
-                return large.items;
+            if (self.allocator != null) {
+                return self.large.items;
             }
             return self.buffer[0..self.count];
         }
 
         pub fn front(self: *const Self) ?T {
-            if (self.large) |*large| {
-                if (large.items.len > 0) {
-                    return large.items[0];
+            if (self.allocator != null) {
+                if (self.large.items.len > 0) {
+                    return self.large.items[0];
                 } else {
                     return null;
                 }
@@ -1231,9 +1228,9 @@ pub fn FixedBufferList(comptime T: type, comptime N: usize) type {
         }
 
         pub fn back(self: *const Self) ?T {
-            if (self.large) |*large| {
-                if (large.items.len > 0) {
-                    return large.items[large.items.len - 1];
+            if (self.allocator != null) {
+                if (self.large.items.len > 0) {
+                    return self.large.items[self.large.items.len - 1];
                 } else {
                     return null;
                 }
